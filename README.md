@@ -60,13 +60,12 @@ No more scrolling through a giant HTML table. Just `barch -s <keyword>` and go.
 | Distro | Status |
 |---|---|
 | Arch Linux | ✅ Supported |
-| BlackArch Linux | ✅ Supported (native) |
+| CachyOS | ✅ Supported (pacman-based) |
 | SteamOS / **Steam Deck** | ✅ Tested for months in daily use |
-| EndeavourOS / Manjaro | ✅ Should work (pacman-based) |
 | Ubuntu / Debian | ❌ Not supported (uses `apt`) |
 | Fedora / RHEL | ❌ Not supported (uses `dnf`) |
 
-`barch` has been actively used and battle-tested over **several months on a Steam Deck**, in addition to standard Arch and BlackArch installations.
+`barch` has been actively used and battle-tested over **several months on a Steam Deck**, in addition to standard Arch installations.
 
 ---
 
