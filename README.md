@@ -14,6 +14,8 @@
 
 </div>
 
+![barch banner](https://i.imgur.com/EGbLv5f.jpg)
+
 ---
 
 ## 🧠 What is `barch`?
