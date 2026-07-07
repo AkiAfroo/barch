@@ -1,0 +1,472 @@
+#!/bin/bash
+###############################################################################
+# barch — BlackArch Tools Search & Install Helper
+###############################################################################
+#
+# ABOUT
+#   "barch" is a Bash utility for Arch/BlackArch Linux systems that lets you
+#   search, browse, and install security tools from the BlackArch repository
+#   directly from the terminal, without having to open the BlackArch tools
+#   website manually.
+#
+#   It works by downloading the official BlackArch tools list
+#   (https://blackarch.org/tools.html) once per month, parsing it with awk,
+#   and caching the parsed results as JSON so that "install by number"
+#   (e.g. `barch -i 3`) works after a previous search.
+#
+# COMPATIBILITY
+#   IMPORTANT: this tool is intended ONLY for Arch Linux–based distributions
+#   that use `pacman` as their package manager (Arch Linux, BlackArch,
+#   SteamOS/Steam Deck, EndeavourOS, Manjaro, etc.). It will NOT work on
+#   Debian/Ubuntu-based, Fedora/RHEL-based, or other non-Arch distros.
+#
+#   It has been actively used and tested over several months on a
+#   Steam Deck (SteamOS, Arch-based), in addition to standard Arch/BlackArch
+#   installations.
+#
+# HOW IT WORKS (high level)
+#   1. On every run, it downloads (or reuses, if already downloaded this
+#      month) the BlackArch tools HTML page into /tmp/tools_DD-MM-YYYY.html.
+#   2. Depending on the option passed, it either:
+#        - greps/awk-parses that HTML for matching tool names/descriptions,
+#        - lists tools belonging to a given category,
+#        - lists BlackArch tools that are currently installed on the system,
+#        - or installs a tool via `pacman`.
+#   3. Search/category results are written to /tmp/search_output.json so
+#      that a later `-i <number>` call can look up the tool name by its
+#      result index using `jq`.
+#
+# OPTIONS
+#   -s, --search <name_or_keyword>   Search tools by name or description.
+#                                    Results are printed to the terminal and
+#                                    saved to /tmp/search_output.json.
+#   -i, --install <number_or_name>   Install a tool.
+#                                    - If a NUMBER is given, it is treated as
+#                                      the result index from the last search
+#                                      (looked up via jq in search_output.json).
+#                                    - If a NAME is given, it tries to match it
+#                                      against the last search results; if not
+#                                      found there, it falls back to installing
+#                                      "blackarch/<name>" directly with pacman.
+#   -c, --categories [<category>]    With no argument: list all available
+#                                    BlackArch categories.
+#                                    With an argument: list all tools that
+#                                    belong to that category.
+#   -ti, --tools-installed           List all BlackArch tools that are
+#                                    currently installed on the system, along
+#                                    with their version, description, and
+#                                    binary location.
+#   -h, --help                       Show the help/usage message.
+#
+# DEPENDENCIES
+#   bash, curl, awk, sed, grep, jq, pacman (Arch/BlackArch Linux), sudo
+#
+#   barch checks for curl, awk, sed, grep, and jq on startup. If any are
+#   missing, it will list them and offer to install them automatically via
+#   `pacman` — if you decline, the script exits.
+#
+# NOTES
+#   - The optional blackarch_repo() function (disabled by default, see the
+#     commented-out call below its definition) can be used to add the
+#     BlackArch repository to /etc/pacman.conf via the official strap.sh
+#     script, enabling [multilib], and installing the BlackArch keyring.
+#
+###############################################################################
+
+clear
+
+# check_dependencies
+#   Verifies that all required external commands (curl, awk, sed, grep, jq)
+#   are available on the system. If any are missing, it lists them and asks
+#   the user whether to install them automatically via `pacman`. If the user
+#   declines, the script exits, since it cannot function correctly without
+#   these tools.
+check_dependencies() {
+    # Map each required command to the pacman package that provides it
+    local -A deps=(
+        [curl]="curl"
+        [awk]="gawk"
+        [sed]="sed"
+        [grep]="grep"
+        [jq]="jq"
+    )
+
+    local missing_cmds=()
+    local missing_pkgs=()
+
+    for cmd in "${!deps[@]}"; do
+        if ! command -v "$cmd" &>/dev/null; then
+            missing_cmds+=("$cmd")
+            missing_pkgs+=("${deps[$cmd]}")
+        fi
+    done
+
+    # Also make sure pacman itself is present (should always be true on Arch,
+    # but fail fast with a clear message otherwise)
+    if ! command -v pacman &>/dev/null; then
+        echo -e "${RED}Error: 'pacman' was not found. barch only works on Arch Linux–based distributions.${RESET}"
+        exit 1
+    fi
+
+    if [ "${#missing_cmds[@]}" -eq 0 ]; then
+        return 0
+    fi
+
+    echo -e "${YELLOW}barch needs the following command(s), which are not installed:${RESET}"
+    for cmd in "${missing_cmds[@]}"; do
+        echo -e "  ${RED}- $cmd${RESET}"
+    done
+    echo ""
+
+    read -rp "$(echo -e "${YELLOW}Do you want to install ${missing_pkgs[*]} now via pacman? [y/N]: ${RESET}")" answer
+
+    case "$answer" in
+        [yY]|[yY][eE][sS])
+            sudo pacman -S --needed "${missing_pkgs[@]}"
+            # Re-check after attempting installation
+            for cmd in "${missing_cmds[@]}"; do
+                if ! command -v "$cmd" &>/dev/null; then
+                    echo -e "${RED}Error: '$cmd' is still missing after installation. Exiting.${RESET}"
+                    exit 1
+                fi
+            done
+            echo -e "${GREEN}All dependencies are now installed.${RESET}"
+            ;;
+        *)
+            echo -e "${RED}barch cannot run without: ${missing_pkgs[*]}. Exiting.${RESET}"
+            exit 1
+            ;;
+    esac
+}
+
+# Function to check for and uncomment sections in /etc/pacman.conf
+# (used to enable the BlackArch repository; disabled by default — see the
+# commented-out "blackarch_repo" call further down)
+blackarch_repo() {
+    local pacman_conf="/etc/pacman.conf"
+    local backup_conf="/etc/pacman.conf.bak"
+
+    # Check whether the BlackArch repository is already present in the file
+    if grep -q "\[blackarch\]" "$pacman_conf"; then
+        echo ""
+        return 0
+    fi
+
+    # If not configured yet, proceed with installation
+    echo "Setting up the BlackArch repository..."
+    curl -O https://blackarch.org/strap.sh
+    chmod +x strap.sh
+    sudo ./strap.sh
+
+    # Make a backup of the original file
+    cp "$pacman_conf" "$backup_conf"
+
+    # Uncomment [multilib] if it is commented out
+    sed -i '/^\[multilib\]/s/^#//; /^\[multilib\]/!b; n; s/^#//' "$pacman_conf"
+
+    # Success message
+    echo "The multilib lines have been checked and uncommented if needed. A backup was created at $backup_conf."
+
+    # Update the system and set up keys
+    sudo pacman -Syu
+    sudo pacman -S archlinux-keyring blackarch-keyring
+    sudo pacman -S blackarch-menus
+}
+
+# Call to the function (disabled by default)
+
+#blackarch_repo
+
+# Define colors used for terminal output
+RED="\033[31m"
+GREEN="\033[32m"
+YELLOW="\033[33m"
+BLUE="\033[34m"
+RESET="\033[0m"
+
+# File used to store search/category results in JSON format
+output_file="/tmp/search_output.json"
+
+# Make sure required dependencies (curl, awk, sed, grep, jq) are present
+# before doing anything else
+check_dependencies
+
+# download_html_file
+#   Downloads the BlackArch tools list (tools.html) from blackarch.org,
+#   but only if a copy for the current month/year does not already exist
+#   in /tmp. This avoids re-downloading the (large) page on every run.
+download_html_file() {
+    # Get the current month and year
+    current_month=$(date +%m)
+    current_year=$(date +%Y)
+
+    # Define the file name using today's date
+    html_file="/tmp/tools_$(date +%d-%m-%Y).html"
+
+    # Look for an existing file from the current month/year
+    existing_file=$(ls /tmp/tools_*.html 2>/dev/null | grep -E "/tmp/tools_[0-9]{2}-$current_month-$current_year\.html")
+
+    if [[ -n "$existing_file" ]]; then
+        # If a file from the current month exists, reuse it
+        html_file="$existing_file"
+        # No "downloading" message here — we're just reusing the cached file
+        #echo "Using existing file: $html_file"
+    else
+        # Otherwise, download a fresh copy
+        echo "Downloading the BlackArch HTML file..."
+        curl -s -o "$html_file" https://blackarch.org/tools.html
+        echo "File downloaded and saved as: $html_file"
+    fi
+}
+
+
+
+# show_help
+#   Prints usage information and the list of available options.
+show_help() {
+    echo -e "${GREEN}Usage: $0 [-s <name_or_keyword> | -i <number_or_name> | -c [<category>] | -ti | -h | --help]${RESET}"
+    echo -e "${YELLOW}Options:${RESET}"
+    echo -e "  -s, --search <name_or_keyword>  Search tools by name or description."
+    echo -e "  -i, --install <number_or_name>         Install a tool by number or name."
+    echo -e "  -c, --categories [<category>]           List all categories, or tools within a specific category."
+    echo -e "  -ti, --tools-installed                   List all installed BlackArch tools."
+    echo -e "  -h, --help                               Show this help message."
+}
+
+# search_tool <keyword>
+#   Searches the cached BlackArch HTML page for tools whose name or
+#   description matches <keyword> (case-insensitive), prints a colored
+#   summary of each match to the terminal, marks whether each tool is
+#   already installed (based on `pacman -Qq`), and writes all matches
+#   as a JSON array to $output_file.
+search_tool() {
+    keyword="$1"
+    > "$output_file"  # Clear the output file
+    echo "[" >> "$output_file"  # Start the JSON array
+
+    # Build a list of currently installed packages
+    installed_tools=()
+    while IFS= read -r tool; do
+        installed_tools+=("$tool")
+    done < <(pacman -Qq)
+
+    awk -v keyword="$keyword" -v red="$RED" -v green="$GREEN" -v yellow="$YELLOW" -v blue="$BLUE" -v reset="$RESET" -v output_file="$output_file" -v installed_tools="${installed_tools[*]}" '
+        BEGIN {
+            RS="<tr>";
+            FS="\n";
+            count = 0;
+            split(installed_tools, installed_array, " ");
+        }
+        {
+            if (tolower($0) ~ tolower(keyword)) {
+                count++;
+                match($0, /<td class=tbl-name itemprop="name">([^<]*)<\/td>/, name);
+                match($0, /<td class="tbl-version vcat" itemprop="version">([^<]*)<\/td>/, version);
+                match($0, /<td class="tbl-description dcat" itemprop="description">([^<]*)<\/td>/, description);
+                match($0, /<td class=tbl-categorie itemprop="genre"><a class=hcat href=".*?" title=".*?">([^<]*)<\/a><\/td>/, category);
+
+                # Check whether the tool is already installed
+                installed_status = "No"
+                for (i in installed_array) {
+                    if (installed_array[i] == name[1]) {
+                        installed_status = "Yes"
+                        break
+                    }
+                }
+
+                print red "---------------------------------" reset;
+                print red "Result #" count ":" reset;
+                print green "Name: " (name[1] ? name[1] : "Not available") reset;
+                print yellow "Version: " (version[1] ? version[1] : "Not available") reset;
+                print blue "Description: " (description[1] ? description[1] : "Not available") reset;
+                print "Category: " (category[1] ? category[1] : "Not available");
+                print "Installed: " installed_status;
+                print red "---------------------------------" reset;
+
+                printf "\t{\n" >> output_file;
+                printf "\t\t\"Result\": %d,\n", count >> output_file;
+                printf "\t\t\"Name\": \"%s\",\n", (name[1] ? name[1] : "Not available") >> output_file;
+                printf "\t\t\"Version\": \"%s\",\n", (version[1] ? version[1] : "Not available") >> output_file;
+                printf "\t\t\"Description\": \"%s\",\n", (description[1] ? description[1] : "Not available") >> output_file;
+                printf "\t\t\"Category\": \"%s\",\n", (category[1] ? category[1] : "Not available") >> output_file;
+                printf "\t\t\"Installed\": \"%s\"\n", installed_status >> output_file;
+                printf "\t},\n" >> output_file;
+            }
+        }
+    ' "$html_file"
+
+    sed -i '$ s/,$//' "$output_file"  # Remove the trailing comma
+    echo "]" >> "$output_file"
+}
+
+# list_tools_by_category <category>
+#   Searches the cached BlackArch HTML page for tools that belong to
+#   <category> (case-insensitive), prints a colored summary of each match,
+#   and writes all matches as a JSON array to $output_file.
+list_tools_by_category() {
+    category="$1"
+    > "$output_file"  # Clear the output file
+    echo "[" >> "$output_file"  # Start the JSON array
+
+    awk -v category="$category" -v red="$RED" -v green="$GREEN" -v yellow="$YELLOW" -v blue="$BLUE" -v reset="$RESET" '
+        BEGIN {
+            RS="<tr>";
+            FS="\n";
+            count = 0;
+        }
+        {
+            match($0, /<td class=tbl-categorie itemprop="genre"><a class=hcat href=".*?" title=".*?">([^<]*)<\/a><\/td>/, cat);
+            if (tolower(cat[1]) ~ tolower(category)) {
+                count++;
+                match($0, /<td class=tbl-name itemprop="name">([^<]*)<\/td>/, name);
+                match($0, /<td class="tbl-version vcat" itemprop="version">([^<]*)<\/td>/, version);
+                match($0, /<td class="tbl-description dcat" itemprop="description">([^<]*)<\/td>/, description);
+
+                print red "---------------------------------" reset;
+                print red "Result #" count ":" reset;
+                print green "Name: " (name[1] ? name[1] : "Not available") reset;
+                print yellow "Version: " (version[1] ? version[1] : "Not available") reset;
+                print blue "Description: " (description[1] ? description[1] : "Not available") reset;
+                print "Category: " (cat[1] ? cat[1] : "Not available") reset;
+                print red "---------------------------------" reset;
+
+                printf "\t{\n" >> "'$output_file'";
+                printf "\t\t\"Result\": %d,\n", count >> "'$output_file'";
+                printf "\t\t\"Name\": \"%s\",\n", (name[1] ? name[1] : "Not available") >> "'$output_file'";
+                printf "\t\t\"Version\": \"%s\",\n", (version[1] ? version[1] : "Not available") >> "'$output_file'";
+                printf "\t\t\"Description\": \"%s\",\n", (description[1] ? description[1] : "Not available") >> "'$output_file'";
+                printf "\t\t\"Category\": \"%s\"\n", (cat[1] ? cat[1] : "Not available") >> "'$output_file'";
+                printf "\t},\n" >> "'$output_file'";
+            }
+        }
+    ' "$html_file"
+
+    sed -i '$ s/,$//' "$output_file"  # Remove the trailing comma
+    echo "]" >> "$output_file"
+}
+
+# install_tool <tool_name>
+#   Installs a tool from the BlackArch repository using pacman.
+install_tool() {
+    tool="$1"
+    echo "Installing: $tool"
+    sudo pacman -S blackarch/"$tool"
+}
+
+# Download the tools HTML file if needed (runs on every invocation)
+download_html_file
+
+# Check whether any arguments were provided; if not, show help and exit
+if [ $# -eq 0 ]; then
+    show_help
+    exit 1
+fi
+
+# list_installed_tools
+#   Cross-references the full list of BlackArch tools (from `pacman -Sgg`)
+#   against what's actually installed/available on the system (`which`),
+#   and prints details (version, description, binary path) for each match.
+list_installed_tools() {
+    echo -e "${GREEN}Installed BlackArch tools:${RESET}"
+
+    # Get the list of tools available in the BlackArch group
+    available_tools=$(pacman -Sgg | grep blackarch | cut -d' ' -f2 | sort -u)
+
+    # Check each tool to see if it's installed
+    found_installed=false
+    for tool in $available_tools; do
+        if which "$tool" &>/dev/null; then
+            installed_version=$(pacman -Q "$tool" 2>/dev/null | awk '{print $2}')  # Redirect errors to /dev/null
+            # Get the tool's description from the HTML file
+            description=$(awk -v tool="$tool" -F "\n" '
+                $0 ~ "<td class=tbl-name itemprop=\"name\">" tool "</td>" {getline; getline; print; exit}
+            ' "$html_file")
+
+            # Print the tool's information
+            echo -e "${YELLOW}Name:${RESET} $tool"
+
+            # Show the version only if it's available
+            if [[ -n $installed_version ]]; then
+                echo -e "${YELLOW}Version:${RESET} $installed_version"
+            fi
+
+            echo -e "${YELLOW}Description:${RESET} $(echo "$description" | sed 's/<[^>]*>//g' | xargs)"
+            echo -e "${YELLOW}Location:${RESET} $(which "$tool")"
+            echo -e "${RED}---------------------------------${RESET}"
+            found_installed=true
+        fi
+    done
+
+    if ! $found_installed; then
+        echo -e "${YELLOW}No BlackArch tools are installed.${RESET}"
+    fi
+}
+
+# Handle command-line options
+while [[ "$#" -gt 0 ]]; do
+    case $1 in
+        -s|--search)
+            if [[ -n "$2" ]]; then
+                search_tool "$2"
+                shift
+            else
+                echo -e "${RED}Error: an argument is required for the -s/--search option.${RESET}"
+                exit 1
+            fi
+            ;;
+        -i|--install)
+            if [[ -n "$2" ]]; then
+                if [[ "$2" =~ ^[0-9]+$ ]]; then
+                    # Numeric argument: look up the tool name by result index
+                    # from the last search (stored in $output_file)
+                    tool_name=$(jq -r --argjson line "$2" '.[$line - 1].Name' "$output_file")
+                    if [[ -n "$tool_name" && "$tool_name" != "null" ]]; then
+                        install_tool "$tool_name"
+                    else
+                        echo -e "${RED}Error: no tool was found with number $2.${RESET}"
+                    fi
+                else
+                    # Name argument: try to match it against the last search
+                    # results first; fall back to a direct pacman install
+                    tool_name=$(jq -r --arg name "$2" '.[] | select(.Name == $name) | .Name' "$output_file" 2>/dev/null)
+                    if [[ -n "$tool_name" && "$tool_name" != "null" ]]; then
+                        install_tool "$tool_name"
+                    else
+                        echo -e "${YELLOW}Warning: it's recommended to run 'barch -s <keyword>' first, but no worries — I'll check if I can find the package you want: '$2'.${RESET}"
+                        echo ""
+                        echo "Installing package"
+                        sudo pacman -S blackarch/$2
+                    fi
+                fi
+                shift
+            else
+                echo -e "${RED}Warning: an argument is required for the -i/--install option.${RESET}"
+                exit 1
+            fi
+            ;;
+        -c|--categories)
+            if [[ -n "$2" ]]; then
+                list_tools_by_category "$2"
+                shift
+            else
+                # Show all available categories
+               grep -oP '(?<=title=" )blackarch-.*?(?=")' "$html_file" | sort -u | awk -v green="$GREEN" -v reset="$RESET" '{gsub(/blackarch/, green "\033[31m&\033[0m"); gsub(/-/, "\033[0m-"); print $0 reset}'
+
+
+            fi
+            ;;
+            -ti|--tools-installed)
+            list_installed_tools
+            ;;
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        *)
+            echo -e "${RED}Unknown option: $1${RESET}"
+            echo -e "${RED}Usage: $0 [-s <name_or_keyword> | -i <number_or_name> | -c [<category>] | -h | --help]${RESET}"
+            exit 1
+            ;;
+    esac
+    shift
+done
