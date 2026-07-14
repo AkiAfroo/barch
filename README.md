@@ -75,7 +75,7 @@ No more scrolling through a giant HTML table. Just `barch -s <keyword>` and go.
 
 ```bash
 # Clone the repository
-git clone https://github.com/<your-username>/barch.git
+git clone https://github.com/AkiAfroo/barch.git
 cd barch
 
 # Make it executable
