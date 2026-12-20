@@ -230,13 +230,13 @@ download_html_file() {
 # show_help
 #   Prints usage information and the list of available options.
 show_help() {
-    echo -e "${GREEN}Usage: $0 [-s <name_or_keyword> | -i <number_or_name> | -c [<category>] | -ti | -h | --help]${RESET}"
+    echo -e "${GREEN}Usage: $(basename "$0") [-s <name_or_keyword> | -i <number_or_name> | -c [<category>] | -ti | -h | --help]${RESET}"
     echo -e "${YELLOW}Options:${RESET}"
-    echo -e "  -s, --search <name_or_keyword>  Search tools by name or description."
-    echo -e "  -i, --install <number_or_name>         Install a tool by number or name."
-    echo -e "  -c, --categories [<category>]           List all categories, or tools within a specific category."
-    echo -e "  -ti, --tools-installed                   List all installed BlackArch tools."
-    echo -e "  -h, --help                               Show this help message."
+    echo -e "  -s,  --search <name_or_keyword>   Search tools by name or description."
+    echo -e "  -i,  --install <number_or_name>   Install a tool by number or name."
+    echo -e "  -c,  --categories [<category>]    List all categories, or tools within a specific category."
+    echo -e "  -ti, --tools-installed            List all installed BlackArch tools."
+    echo -e "  -h,  --help                       Show this help message."
 }
 
 # search_tool <keyword>
@@ -470,7 +470,7 @@ while [[ "$#" -gt 0 ]]; do
             ;;
         *)
             echo -e "${RED}Unknown option: $1${RESET}"
-            echo -e "${RED}Usage: $0 [-s <name_or_keyword> | -i <number_or_name> | -c [<category>] | -h | --help]${RESET}"
+            echo -e "${RED}Usage: $(basename "$0") [-s <name_or_keyword> | -i <number_or_name> | -c [<category>] | -ti | -h | --help]${RESET}"
             exit 1
             ;;
     esac
