@@ -26,20 +26,20 @@
 #
 # HOW IT WORKS (high level)
 #   1. On every run, it downloads (or reuses, if already downloaded this
-#      month) the BlackArch tools HTML page into /tmp/tools_DD-MM-YYYY.html.
+#      month) the BlackArch tools HTML page into ~/.cache/barch/tools_DD-MM-YYYY.html.
 #   2. Depending on the option passed, it either:
 #        - greps/awk-parses that HTML for matching tool names/descriptions,
 #        - lists tools belonging to a given category,
 #        - lists BlackArch tools that are currently installed on the system,
 #        - or installs a tool via `pacman`.
-#   3. Search/category results are written to /tmp/search_output.json so
+#   3. Search/category results are written to ~/.cache/barch/search_output.json so
 #      that a later `-i <number>` call can look up the tool name by its
 #      result index using `jq`.
 #
 # OPTIONS
 #   -s, --search <name_or_keyword>   Search tools by name or description.
 #                                    Results are printed to the terminal and
-#                                    saved to /tmp/search_output.json.
+#                                    saved to ~/.cache/barch/search_output.json.
 #   -i, --install <number_or_name>   Install a tool.
 #                                    - If a NUMBER is given, it is treated as
 #                                      the result index from the last search
@@ -59,11 +59,14 @@
 #   -h, --help                       Show the help/usage message.
 #
 # DEPENDENCIES
-#   bash, curl, awk, sed, grep, jq, pacman (Arch/BlackArch Linux), sudo
+#   bash, curl, gawk (GNU awk), sed, GNU grep (with -P), jq,
+#   pacman (Arch/BlackArch Linux). Installing packages also needs root:
+#   sudo (password or passwordless), su, or running barch as root.
 #
-#   barch checks for curl, awk, sed, grep, and jq on startup. If any are
-#   missing, it will list them and offer to install them automatically via
-#   `pacman` — if you decline, the script exits.
+#   barch checks for these on startup (including that awk is GNU awk and
+#   grep supports -P). If any are missing or incompatible, it lists them and
+#   offers to install them via `pacman` — if you decline, the script exits.
+#   Searching and browsing never need root; only installing does.
 #
 # NOTES
 #   - The optional blackarch_repo() function (disabled by default, see the
@@ -75,13 +78,51 @@
 
 clear 2>/dev/null
 
+# as_root <command...>
+#   Runs a command with root privileges, using whatever is available:
+#   already root -> run directly; sudo (with or without password) -> sudo;
+#   no sudo -> su -c (asks for the root password).
+#   Only package installation needs this; search/browse work as a normal user.
+as_root() {
+    if [[ $EUID -eq 0 ]]; then
+        "$@"
+    elif command -v sudo &>/dev/null; then
+        sudo "$@"
+    elif command -v su &>/dev/null; then
+        echo -e "${YELLOW}'sudo' not found — using 'su' instead (enter the root password).${RESET}"
+        su -c "$(printf '%q ' "$@")" root
+    else
+        echo -e "${RED}Error: root privileges are needed for this, but neither sudo nor su is available.${RESET}"
+        return 1
+    fi
+}
+
+# dep_ok <cmd>
+#   Returns success if <cmd> is present AND is the variant barch needs
+#   (GNU awk for match() with capture arrays, GNU grep for `grep -P`).
+dep_ok() {
+    command -v "$1" &>/dev/null || return 1
+    case "$1" in
+        awk)  awk --version 2>/dev/null | grep -q 'GNU Awk' ;;
+        grep) echo x | grep -qP 'x' 2>/dev/null ;;
+        *)    return 0 ;;
+    esac
+}
+
 # check_dependencies
-#   Verifies that all required external commands (curl, awk, sed, grep, jq)
-#   are available on the system. If any are missing, it lists them and asks
-#   the user whether to install them automatically via `pacman`. If the user
+#   Verifies that all required external commands (curl, GNU awk, sed,
+#   GNU grep, jq) are available on the system. If any are missing,
+#   it lists them and asks the user whether to install them via `pacman`. If the user
 #   declines, the script exits, since it cannot function correctly without
 #   these tools.
 check_dependencies() {
+    # Make sure pacman itself is present (should always be true on Arch,
+    # but fail fast with a clear message otherwise)
+    if ! command -v pacman &>/dev/null; then
+        echo -e "${RED}Error: 'pacman' was not found. barch only works on Arch Linux–based distributions.${RESET}"
+        exit 1
+    fi
+
     # Map each required command to the pacman package that provides it
     local -A deps=(
         [curl]="curl"
@@ -90,31 +131,33 @@ check_dependencies() {
         [grep]="grep"
         [jq]="jq"
     )
+    local -A why=(
+        [awk]="GNU awk (gawk) required"
+        [grep]="GNU grep with -P support required"
+    )
 
     local missing_cmds=()
     local missing_pkgs=()
+    local cmd
 
     for cmd in "${!deps[@]}"; do
-        if ! command -v "$cmd" &>/dev/null; then
+        if ! dep_ok "$cmd"; then
             missing_cmds+=("$cmd")
             missing_pkgs+=("${deps[$cmd]}")
         fi
     done
 
-    # Also make sure pacman itself is present (should always be true on Arch,
-    # but fail fast with a clear message otherwise)
-    if ! command -v pacman &>/dev/null; then
-        echo -e "${RED}Error: 'pacman' was not found. barch only works on Arch Linux–based distributions.${RESET}"
-        exit 1
-    fi
-
     if [ "${#missing_cmds[@]}" -eq 0 ]; then
         return 0
     fi
 
-    echo -e "${YELLOW}barch needs the following command(s), which are not installed:${RESET}"
+    echo -e "${YELLOW}barch needs the following command(s), which are missing or incompatible:${RESET}"
     for cmd in "${missing_cmds[@]}"; do
-        echo -e "  ${RED}- $cmd${RESET}"
+        if command -v "$cmd" &>/dev/null && [[ -n "${why[$cmd]}" ]]; then
+            echo -e "  ${RED}- $cmd${RESET} (${why[$cmd]})"
+        else
+            echo -e "  ${RED}- $cmd${RESET}"
+        fi
     done
     echo ""
 
@@ -122,11 +165,11 @@ check_dependencies() {
 
     case "$answer" in
         [yY]|[yY][eE][sS])
-            sudo pacman -S --needed "${missing_pkgs[@]}"
+            as_root pacman -S --needed "${missing_pkgs[@]}"
             # Re-check after attempting installation
             for cmd in "${missing_cmds[@]}"; do
-                if ! command -v "$cmd" &>/dev/null; then
-                    echo -e "${RED}Error: '$cmd' is still missing after installation. Exiting.${RESET}"
+                if ! dep_ok "$cmd"; then
+                    echo -e "${RED}Error: '$cmd' is still missing or incompatible after installation. Exiting.${RESET}"
                     exit 1
                 fi
             done
@@ -156,21 +199,21 @@ blackarch_repo() {
     echo "Setting up the BlackArch repository..."
     curl -fsSLO https://blackarch.org/strap.sh || { echo "Error: could not download strap.sh"; exit 1; }
     chmod +x strap.sh
-    sudo ./strap.sh
+    as_root ./strap.sh
 
     # Make a backup of the original file
-    cp "$pacman_conf" "$backup_conf"
+    as_root cp "$pacman_conf" "$backup_conf"
 
     # Uncomment [multilib] if it is commented out
-    sed -i '/^\[multilib\]/s/^#//; /^\[multilib\]/!b; n; s/^#//' "$pacman_conf"
+    as_root sed -i '/^\[multilib\]/s/^#//; /^\[multilib\]/!b; n; s/^#//' "$pacman_conf"
 
     # Success message
     echo "The multilib lines have been checked and uncommented if needed. A backup was created at $backup_conf."
 
     # Update the system and set up keys
-    sudo pacman -Syu
-    sudo pacman -S archlinux-keyring blackarch-keyring
-    sudo pacman -S blackarch-menus
+    as_root pacman -Syu
+    as_root pacman -S archlinux-keyring blackarch-keyring
+    as_root pacman -S blackarch-menus
 }
 
 # Call to the function (disabled by default)
@@ -185,7 +228,10 @@ BLUE="\033[34m"
 RESET="\033[0m"
 
 # File used to store search/category results in JSON format
-output_file="/tmp/search_output.json"
+# Cache directory (survives reboots, unlike /tmp which is cleared on boot)
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/barch"
+mkdir -p "$cache_dir"
+output_file="$cache_dir/search_output.json"
 
 # Make sure required dependencies (curl, awk, sed, grep, jq) are present
 # before doing anything else
@@ -194,17 +240,20 @@ check_dependencies
 # download_html_file
 #   Downloads the BlackArch tools list (tools.html) from blackarch.org,
 #   but only if a copy for the current month/year does not already exist
-#   in /tmp. This avoids re-downloading the (large) page on every run.
+#   in $cache_dir. This avoids re-downloading the (large) page on every run.
 download_html_file() {
     # Get the current month and year
     current_month=$(date +%m)
     current_year=$(date +%Y)
 
     # Define the file name using today's date
-    html_file="/tmp/tools_$(date +%d-%m-%Y).html"
+    html_file="$cache_dir/tools_$(date +%d-%m-%Y).html"
 
     # Look for an existing file from the current month/year
-    existing_file=$(ls /tmp/tools_*.html 2>/dev/null | grep -E "/tmp/tools_[0-9]{2}-$current_month-$current_year\.html")
+    existing_file=$(ls "$cache_dir"/tools_*.html 2>/dev/null | grep -E "/tools_[0-9]{2}-$current_month-$current_year\.html$" | head -n1)
+
+    # Remove cached copies from previous months
+    find "$cache_dir" -maxdepth 1 -name 'tools_*.html' ! -name "tools_*-$current_month-$current_year.html" -delete 2>/dev/null
 
     # Discard a cached copy that isn't a real tools list (e.g. a saved redirect page)
     if [[ -n "$existing_file" ]] && ! grep -q 'tbl-name' "$existing_file"; then
@@ -270,6 +319,7 @@ search_tool() {
                 match($0, /<td class="tbl-version vcat" itemprop="version">([^<]*)<\/td>/, version);
                 match($0, /<td class="tbl-description dcat" itemprop="description">([^<]*)<\/td>/, description);
                 match($0, /<td class=tbl-categorie itemprop="genre"><a class=hcat href=".*?" title=".*?">([^<]*)<\/a><\/td>/, category);
+                gsub(/^[ \t]+|[ \t]+$/, "", category[1]);
 
                 # Check whether the tool is already installed
                 installed_status = "No"
@@ -322,6 +372,7 @@ list_tools_by_category() {
         }
         {
             match($0, /<td class=tbl-categorie itemprop="genre"><a class=hcat href=".*?" title=".*?">([^<]*)<\/a><\/td>/, cat);
+            gsub(/^[ \t]+|[ \t]+$/, "", cat[1]);
             if (tolower(cat[1]) ~ tolower(category)) {
                 count++;
                 match($0, /<td class=tbl-name itemprop="name">([^<]*)<\/td>/, name);
@@ -356,7 +407,7 @@ list_tools_by_category() {
 install_tool() {
     tool="$1"
     echo "Installing: $tool"
-    sudo pacman -S blackarch/"$tool"
+    as_root pacman -S blackarch/"$tool"
 }
 
 # Download the tools HTML file if needed (runs on every invocation)
@@ -369,43 +420,34 @@ if [ $# -eq 0 ]; then
 fi
 
 # list_installed_tools
-#   Cross-references the full list of BlackArch tools (from `pacman -Sgg`)
-#   against what's actually installed/available on the system (`which`),
-#   and prints details (version, description, binary path) for each match.
+#   Lists every installed package that belongs to the BlackArch group
+#   (BlackArch package list from `pacman -Sgg`, installed packages from
+#   `pacman -Qq`), with its version, description and installed binaries.
 list_installed_tools() {
     echo -e "${GREEN}Installed BlackArch tools:${RESET}"
 
-    # Get the list of tools available in the BlackArch group
-    available_tools=$(pacman -Sgg | grep blackarch | cut -d' ' -f2 | sort -u)
+    local installed
+    installed=$(comm -12 \
+        <(pacman -Sgg 2>/dev/null | awk '$1 ~ /^blackarch/ {print $2}' | sort -u) \
+        <(pacman -Qq | sort -u))
 
-    # Check each tool to see if it's installed
-    found_installed=false
-    for tool in $available_tools; do
-        if which "$tool" &>/dev/null; then
-            installed_version=$(pacman -Q "$tool" 2>/dev/null | awk '{print $2}')  # Redirect errors to /dev/null
-            # Get the tool's description from the HTML file
-            description=$(awk -v tool="$tool" -F "\n" '
-                $0 ~ "<td class=tbl-name itemprop=\"name\">" tool "</td>" {getline; getline; print; exit}
-            ' "$html_file")
-
-            # Print the tool's information
-            echo -e "${YELLOW}Name:${RESET} $tool"
-
-            # Show the version only if it's available
-            if [[ -n $installed_version ]]; then
-                echo -e "${YELLOW}Version:${RESET} $installed_version"
-            fi
-
-            echo -e "${YELLOW}Description:${RESET} $(echo "$description" | sed 's/<[^>]*>//g' | xargs)"
-            echo -e "${YELLOW}Location:${RESET} $(which "$tool")"
-            echo -e "${RED}---------------------------------${RESET}"
-            found_installed=true
-        fi
-    done
-
-    if ! $found_installed; then
+    if [[ -z "$installed" ]]; then
         echo -e "${YELLOW}No BlackArch tools are installed.${RESET}"
+        return
     fi
+
+    local tool version description binaries
+    while IFS= read -r tool; do
+        version=$(pacman -Q "$tool" 2>/dev/null | awk '{print $2}')
+        description=$(LC_ALL=C pacman -Qi "$tool" 2>/dev/null | sed -n 's/^Description *: //p')
+        binaries=$(pacman -Qlq "$tool" 2>/dev/null | grep -E '^/usr/(local/)?bin/.+[^/]$' | tr '\n' ' ')
+
+        echo -e "${YELLOW}Name:${RESET} $tool"
+        echo -e "${YELLOW}Version:${RESET} $version"
+        echo -e "${YELLOW}Description:${RESET} $description"
+        echo -e "${YELLOW}Location:${RESET} ${binaries:-(library, no executable)}"
+        echo -e "${RED}---------------------------------${RESET}"
+    done <<< "$installed"
 }
 
 # Handle command-line options
@@ -441,7 +483,7 @@ while [[ "$#" -gt 0 ]]; do
                         echo -e "${YELLOW}Warning: it's recommended to run 'barch -s <keyword>' first, but no worries — I'll check if I can find the package you want: '$2'.${RESET}"
                         echo ""
                         echo "Installing package"
-                        sudo pacman -S blackarch/$2
+                        as_root pacman -S blackarch/"$2"
                     fi
                 fi
                 shift
