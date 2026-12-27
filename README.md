@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚫ barch
+# barch
 
 ### The BlackArch Tools Search & Install Helper
 
@@ -18,7 +18,7 @@
 
 ---
 
-## 🧠 What is `barch`?
+## What is `barch`?
 
 `barch` is a lightweight Bash CLI that saves you from opening a browser every time you want to find a BlackArch tool. It downloads and caches the official [BlackArch tools list](https://www.blackarch.org/tools.html), parses it, and gives you a clean, colorized way to **search**, **browse by category**, **check what's installed**, and **install** tools — all without leaving your terminal.
 
@@ -26,25 +26,25 @@ No more scrolling through a giant HTML table. Just `barch -s <keyword>` and go.
 
 ---
 
-## ✨ Features
+## Features
 
 | Feature | Description |
 |---|---|
-| 🔍 **Smart search** | Search tools by name or description with instant, colorized results |
-| 📂 **Category browsing** | List all BlackArch categories or every tool inside one |
-| 📦 **One-command install** | Install by result number *or* by name — your choice |
-| ✅ **Installed tracker** | Lists every installed BlackArch package (via `pacman`), with version, description & binaries |
-| 🗃️ **Smart caching** | The tools list is cached in `~/.cache/barch/` and only re-downloaded once a month — it survives reboots |
-| 🎨 **Colorized output** | Clean, readable terminal output — no wall of plain text |
-| 🧾 **JSON export** | Every search/category result is also saved to `~/.cache/barch/search_output.json` |
+| **Smart search** | Search tools by name or description with instant, colorized results |
+| **Category browsing** | List all BlackArch categories or every tool inside one |
+| **One-command install** | Install by result number *or* by name — your choice |
+| **Installed tracker** | Lists every installed BlackArch package (via `pacman`), with version, description & binaries |
+| **Smart caching** | The tools list is cached in `~/.cache/barch/` and only re-downloaded once a month — it survives reboots |
+| **Colorized output** | Clean, readable terminal output — no wall of plain text |
+| **JSON export** | Every search/category result is also saved to `~/.cache/barch/search_output.json` |
 
 ---
 
-## ⚙️ Requirements
+## Requirements
 
 `barch` is intentionally simple — it just wraps tools you likely already have:
 
-- **An Arch Linux–based distribution** (see [Compatibility](#-compatibility) below)
+- **An Arch Linux–based distribution** (see [Compatibility](#compatibility) below)
 - `bash`
 - `curl`
 - `gawk` (GNU awk — barch uses gawk-only features; it's the default `awk` on Arch)
@@ -60,18 +60,18 @@ On startup, `barch` checks all of these (including that `awk` is GNU awk and `gr
 
 ---
 
-## 💻 Compatibility
+## Compatibility
 
-> ⚠️ **`barch` only works on Arch Linux–based distributions that use `pacman`.**
+> **`barch` only works on Arch Linux–based distributions that use `pacman`.**
 
 | Distro | Status |
 |---|---|
-| Arch Linux | ✅ Supported |
-| CachyOS | ✅ Supported (pacman-based) |
-| CachyOS on **Steam Deck** | ✅ Tested for months in daily use |
-| SteamOS (stock Steam Deck OS) | ⚠️ Works, with caveats (see below) |
-| Ubuntu / Debian | ❌ Not supported (uses `apt`) |
-| Fedora / RHEL | ❌ Not supported (uses `dnf`) |
+| Arch Linux | Supported |
+| CachyOS | Supported (pacman-based) |
+| CachyOS on **Steam Deck** | Tested for months in daily use |
+| SteamOS (stock Steam Deck OS) | Works, with caveats (see below) |
+| Ubuntu / Debian | Not supported (uses `apt`) |
+| Fedora / RHEL | Not supported (uses `dnf`) |
 
 `barch` has been actively used and battle-tested over **several months on a Steam Deck running CachyOS**, in addition to standard Arch installations.
 
@@ -79,7 +79,7 @@ On startup, `barch` checks all of these (including that `awk` is GNU awk and `gr
 
 ---
 
-## 📥 Installation
+## Installation
 
 ```bash
 # Clone the repository
@@ -95,7 +95,7 @@ sudo cp barch /usr/local/bin/barch
 
 ---
 
-## 🚀 Usage
+## Usage
 
 ```bash
 barch [-s <name_or_keyword> | -i <number_or_name> | -c [<category>] | -ti | -h | --help]
@@ -113,7 +113,7 @@ barch [-s <name_or_keyword> | -i <number_or_name> | -c [<category>] | -ti | -h |
 
 ---
 
-### 🔍 Search for a tool
+### Search for a tool
 
 ```bash
 barch -s 0trace
@@ -130,7 +130,7 @@ Installed: Yes
 ---------------------------------
 ```
 
-### 📦 Install a tool
+### Install a tool
 
 You can install a tool **by its result number** from the last search...
 
@@ -144,7 +144,7 @@ barch -i 1
 barch -i sqlmap
 ```
 
-### 📂 Browse categories
+### Browse categories
 
 List every available category:
 
@@ -158,7 +158,7 @@ List every tool inside a specific category:
 barch -c exploitation
 ```
 
-### ✅ Check what's already installed
+### Check what's already installed
 
 ```bash
 barch -ti
@@ -175,7 +175,7 @@ Location: /usr/bin/0trace
 
 ---
 
-## 🗂️ How it works
+## How it works
 
 1. On the first run each month, `barch` downloads BlackArch's official tools page and caches it in `~/.cache/barch/tools_DD-MM-YYYY.html` (older months are cleaned up automatically; a broken or partial download is never kept).
 2. Depending on the option you pass, it parses that cached page with `gawk` to search or filter by category. `-ti` asks `pacman` directly which BlackArch packages are installed.
@@ -183,13 +183,13 @@ Location: /usr/bin/0trace
 
 ---
 
-## 🤝 Contributing
+## Contributing
 
 Pull requests are welcome! If you'd like to add a feature, fix a bug, or improve compatibility with other pacman-based distros, feel free to open an issue or PR.
 
 ---
 
-## 📜 License
+## License
 
 This project is licensed under the MIT License — feel free to use, modify, and share it.
 
@@ -197,6 +197,6 @@ This project is licensed under the MIT License — feel free to use, modify, and
 
 <div align="center">
 
-Made with 🖤 for the Arch & BlackArch community.
+Made for the Arch & BlackArch community.
 
 </div>
