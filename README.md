@@ -68,7 +68,7 @@ On startup, `barch` checks all of these (including that `awk` is GNU awk and `gr
 
 I have used `barch` for several months on a Steam Deck running CachyOS, and on standard Arch installations.
 
-> **Stock SteamOS:** the root filesystem is read-only, so `pacman` can't install anything until you run `sudo steamos-readonly disable` (and set up the pacman keyring). SteamOS updates also wipe packages installed this way, so you'll need to reinstall your tools after each system update.
+> **Only on stock SteamOS (not needed on CachyOS):** the root filesystem is read-only, so run `sudo steamos-readonly disable` and set up the pacman keyring before installing tools. SteamOS updates remove packages installed this way, so you'll need to reinstall them after each update.
 
 ---
 
